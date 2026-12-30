@@ -1,5 +1,14 @@
 package com.openstream.tv.model
 
+data class StreamServer(
+    val url: String,
+    val userAgent: String? = null,
+    val referrer: String? = null,
+    val playlistId: String = "",
+    val playlistName: String = "",
+    val label: String? = null
+)
+
 data class Channel(
     val id: String,
     val name: String,
@@ -10,8 +19,27 @@ data class Channel(
     val playlistId: String = "",
     val playlistName: String = "",
     val userAgent: String? = null,
-    val referrer: String? = null
-)
+    val referrer: String? = null,
+    val tvgId: String? = null,
+    val servers: List<StreamServer> = listOf(
+        StreamServer(
+            url = streamUrl,
+            userAgent = userAgent,
+            referrer = referrer,
+            playlistId = playlistId,
+            playlistName = playlistName
+        )
+    )
+) {
+    val serverCount: Int
+        get() = servers.size.coerceAtLeast(1)
+
+    val hasBackupServers: Boolean
+        get() = servers.size > 1
+
+    fun containsStreamUrl(url: String): Boolean =
+        streamUrl == url || servers.any { it.url == url }
+}
 
 data class PlaylistSource(
     val id: String,

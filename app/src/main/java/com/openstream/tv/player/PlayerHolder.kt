@@ -1,9 +1,10 @@
 package com.openstream.tv.player
 
+import android.content.ComponentName
 import android.content.Context
-import android.content.Intent
 import android.net.Uri
-import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -17,13 +18,25 @@ import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.openstream.tv.data.UrlHeaderSanitizer
 import com.openstream.tv.model.Channel
+import com.openstream.tv.model.StreamServer
 import com.openstream.tv.model.VideoQualityPref
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -36,17 +49,28 @@ data class VideoTrackOption(
     val isSelected: Boolean
 )
 
+data class HttpHeaderConfig(
+    val userAgent: String,
+    val headers: Map<String, String> = emptyMap()
+)
+
 data class PlayerPlaybackState(
     val isPlaying: Boolean = false,
     val isBuffering: Boolean = false,
     val errorMessage: String? = null,
     val videoTracks: List<VideoTrackOption> = emptyList(),
-    val selectedQualityLabel: String = "Auto"
+    val selectedQualityLabel: String = "Auto",
+    val activeServerIndex: Int = 0,
+    val totalServers: Int = 1,
+    val activeServerLabel: String? = null,
+    val isFailingOver: Boolean = false,
+    val failoverMessage: String? = null
 )
 
 /**
- * Shared singleton ExoPlayer holder bridged with [PlaybackService] so live audio
- * can keep playing seamlessly in the background when screen is locked.
+ * Shared singleton ExoPlayer holder bridged with [PlaybackService] via lazy Media3
+ * [MediaController] binding, coordinating crash-safe playback and automatic multi-server
+ * failover with a cancellable 10-second unresponsive watchdog.
  */
 @OptIn(UnstableApi::class)
 object PlayerHolder {
@@ -54,9 +78,23 @@ object PlayerHolder {
     @Volatile
     private var exoPlayer: ExoPlayer? = null
 
+    @Volatile
+    private var activeHttpConfig = HttpHeaderConfig(DEFAULT_USER_AGENT)
+
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private val failoverController = FailoverController()
+
+    private var watchdogJob: Job? = null
     private var currentQualityPref: VideoQualityPref = VideoQualityPref.AUTO
-    private var activeHeaders: Map<String, String> = emptyMap()
-    private var activeUserAgent: String = DEFAULT_USER_AGENT
+    private var currentEnableBackgroundService: Boolean = true
+    private var currentAppContext: Context? = null
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+
+    @Volatile
+    private var playbackGeneration: Long = 0L
+    private var behindLiveRecoveryAttempted: Boolean = false
+    private var activeChannel: Channel? = null
 
     private val _playbackState = MutableStateFlow(PlayerPlaybackState())
     val playbackState: StateFlow<PlayerPlaybackState> = _playbackState.asStateFlow()
@@ -72,10 +110,17 @@ object PlayerHolder {
 
     private val dynamicHttpFactory: OkHttpDataSource.Factory by lazy {
         OkHttpDataSource.Factory { request ->
+            val cfg = activeHttpConfig
             val builder = request.newBuilder()
-                .header("User-Agent", activeUserAgent)
-            for ((k, v) in activeHeaders) {
-                builder.header(k, v)
+            try {
+                builder.header("User-Agent", cfg.userAgent)
+            } catch (_: Throwable) {
+            }
+            for ((k, v) in cfg.headers) {
+                try {
+                    builder.header(k, v)
+                } catch (_: Throwable) {
+                }
             }
             okHttpClient.newCall(builder.build())
         }
@@ -84,18 +129,83 @@ object PlayerHolder {
     private val playerListener = object : Player.Listener {
         override fun onPlaybackStateChanged(state: Int) {
             val p = exoPlayer ?: return
-            _playbackState.value = _playbackState.value.copy(
-                isPlaying = p.isPlaying,
-                isBuffering = state == Player.STATE_BUFFERING,
-                errorMessage = if (state == Player.STATE_READY) null else _playbackState.value.errorMessage
-            )
+            when (state) {
+                Player.STATE_READY -> {
+                    cancelWatchdog()
+                    behindLiveRecoveryAttempted = false
+                    failoverController.onPlaybackSucceeded()
+                    _playbackState.value = _playbackState.value.copy(
+                        isPlaying = p.isPlaying,
+                        isBuffering = false,
+                        errorMessage = null,
+                        isFailingOver = false,
+                        failoverMessage = null
+                    )
+                }
+                Player.STATE_BUFFERING -> {
+                    _playbackState.value = _playbackState.value.copy(
+                        isPlaying = p.isPlaying,
+                        isBuffering = true
+                    )
+                    if (activeChannel != null && _playbackState.value.errorMessage == null) {
+                        scheduleWatchdog(playbackGeneration)
+                    }
+                }
+                Player.STATE_ENDED -> {
+                    cancelWatchdog()
+                    if (activeChannel != null && p.playWhenReady) {
+                        handleServerFailure("Stream ended unexpectedly.", playbackGeneration)
+                    } else {
+                        _playbackState.value = _playbackState.value.copy(
+                            isPlaying = false,
+                            isBuffering = false
+                        )
+                    }
+                }
+                else -> {
+                    _playbackState.value = _playbackState.value.copy(
+                        isPlaying = p.isPlaying,
+                        isBuffering = false
+                    )
+                }
+            }
         }
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
-            _playbackState.value = _playbackState.value.copy(isPlaying = isPlaying)
+            if (isPlaying) {
+                cancelWatchdog()
+                failoverController.onPlaybackSucceeded()
+                _playbackState.value = _playbackState.value.copy(
+                    isPlaying = true,
+                    isBuffering = false,
+                    errorMessage = null,
+                    isFailingOver = false,
+                    failoverMessage = null
+                )
+            } else {
+                _playbackState.value = _playbackState.value.copy(isPlaying = false)
+            }
         }
 
         override fun onPlayerError(error: PlaybackException) {
+            cancelWatchdog()
+            if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
+                !behindLiveRecoveryAttempted
+            ) {
+                behindLiveRecoveryAttempted = true
+                val recovered = runCatching {
+                    val p = exoPlayer ?: return@runCatching false
+                    p.seekToDefaultPosition()
+                    p.prepare()
+                    p.playWhenReady = true
+                    true
+                }.getOrDefault(false)
+                if (recovered) {
+                    scheduleWatchdog(playbackGeneration)
+                    return
+                }
+            }
+
             val friendly = when (error.errorCode) {
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
                 PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
@@ -107,11 +217,7 @@ object PlayerHolder {
                     "Unsupported or malformed stream format."
                 else -> error.localizedMessage ?: "Unable to play this stream."
             }
-            _playbackState.value = _playbackState.value.copy(
-                isPlaying = false,
-                isBuffering = false,
-                errorMessage = friendly
-            )
+            handleServerFailure(friendly, playbackGeneration)
         }
 
         override fun onTracksChanged(tracks: Tracks) {
@@ -123,6 +229,7 @@ object PlayerHolder {
     fun getOrCreate(context: Context): ExoPlayer {
         exoPlayer?.let { return it }
         val appContext = context.applicationContext
+        currentAppContext = appContext
 
         val loadControl = DefaultLoadControl.Builder()
             .setBufferDurationsMs(
@@ -133,6 +240,9 @@ object PlayerHolder {
             )
             .build()
 
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+
         val mediaSourceFactory = DefaultMediaSourceFactory(appContext)
             .setDataSourceFactory(dynamicHttpFactory)
 
@@ -141,7 +251,7 @@ object PlayerHolder {
             .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
             .build()
 
-        val player = ExoPlayer.Builder(appContext)
+        val player = ExoPlayer.Builder(appContext, renderersFactory)
             .setMediaSourceFactory(mediaSourceFactory)
             .setLoadControl(loadControl)
             .setAudioAttributes(audioAttrs, true)
@@ -155,102 +265,384 @@ object PlayerHolder {
         return player
     }
 
-    fun playChannel(context: Context, channel: Channel, qualityPref: VideoQualityPref, enableBackgroundService: Boolean) {
-        currentQualityPref = qualityPref
-        activeUserAgent = channel.userAgent ?: DEFAULT_USER_AGENT
-        activeHeaders = buildMap {
-            channel.referrer?.let { put("Referer", it) }
+    fun playChannel(
+        context: Context,
+        channel: Channel,
+        qualityPref: VideoQualityPref,
+        enableBackgroundService: Boolean
+    ) {
+        val appContext = context.applicationContext
+        runOnMain {
+            currentAppContext = appContext
+            playbackGeneration += 1L
+            val gen = playbackGeneration
+            cancelWatchdog()
+
+            activeChannel = channel
+            currentQualityPref = qualityPref
+            currentEnableBackgroundService = enableBackgroundService
+            behindLiveRecoveryAttempted = false
+
+            val decision = failoverController.startChannel(channel)
+            applyDecision(appContext, channel, decision, qualityPref, enableBackgroundService, gen)
         }
-
-        val player = getOrCreate(context)
-        if (enableBackgroundService) {
-            startPlaybackService(context)
-        }
-
-        val metadata = MediaMetadata.Builder()
-            .setTitle(channel.name)
-            .setArtist(channel.group)
-            .apply {
-                channel.logoUrl?.let { runCatching { setArtworkUri(Uri.parse(it)) } }
-            }
-            .build()
-
-        val mediaItem = MediaItem.Builder()
-            .setUri(channel.streamUrl)
-            .setMediaMetadata(metadata)
-            .build()
-
-        _playbackState.value = PlayerPlaybackState(
-            isPlaying = false,
-            isBuffering = true,
-            errorMessage = null,
-            selectedQualityLabel = qualityPref.label
-        )
-
-        applyGlobalQuality(qualityPref)
-        player.setMediaItem(mediaItem)
-        player.prepare()
-        player.playWhenReady = true
     }
 
-    fun retry(context: Context, channel: Channel, qualityPref: VideoQualityPref, enableBackgroundService: Boolean) {
-        playChannel(context, channel, qualityPref, enableBackgroundService)
+    fun retry(
+        context: Context,
+        channel: Channel,
+        qualityPref: VideoQualityPref,
+        enableBackgroundService: Boolean
+    ) {
+        val appContext = context.applicationContext
+        runOnMain {
+            currentAppContext = appContext
+            playbackGeneration += 1L
+            val gen = playbackGeneration
+            cancelWatchdog()
+
+            activeChannel = channel
+            currentQualityPref = qualityPref
+            currentEnableBackgroundService = enableBackgroundService
+            behindLiveRecoveryAttempted = false
+
+            val decision = failoverController.retryFromStart()
+                ?: failoverController.startChannel(channel, preferredIndex = 0)
+            applyDecision(appContext, channel, decision, qualityPref, enableBackgroundService, gen)
+        }
+    }
+
+    fun selectServer(
+        context: Context,
+        serverIndex: Int,
+        qualityPref: VideoQualityPref,
+        enableBackgroundService: Boolean
+    ) {
+        val appContext = context.applicationContext
+        runOnMain {
+            val channel = activeChannel ?: return@runOnMain
+            currentAppContext = appContext
+            playbackGeneration += 1L
+            val gen = playbackGeneration
+            cancelWatchdog()
+
+            currentQualityPref = qualityPref
+            currentEnableBackgroundService = enableBackgroundService
+            behindLiveRecoveryAttempted = false
+
+            val decision = failoverController.selectManualServer(serverIndex)
+                ?: failoverController.startChannel(channel, preferredIndex = serverIndex)
+            applyDecision(appContext, channel, decision, qualityPref, enableBackgroundService, gen)
+        }
     }
 
     fun togglePlayPause() {
-        val p = exoPlayer ?: return
-        if (p.isPlaying) {
-            p.pause()
-        } else {
-            if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
-                p.prepare()
+        runOnMain {
+            runCatching {
+                val p = exoPlayer ?: return@runCatching
+                if (p.isPlaying) {
+                    cancelWatchdog()
+                    p.pause()
+                } else {
+                    if (p.playbackState == Player.STATE_IDLE || p.playbackState == Player.STATE_ENDED) {
+                        p.prepare()
+                    }
+                    p.play()
+                    if (activeChannel != null) {
+                        scheduleWatchdog(playbackGeneration)
+                    }
+                }
+            }.onFailure { err ->
+                cancelWatchdog()
+                _playbackState.value = _playbackState.value.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = err.localizedMessage ?: "Unable to resume playback."
+                )
             }
-            p.play()
         }
     }
 
     fun pause() {
-        exoPlayer?.pause()
+        runOnMain {
+            cancelWatchdog()
+            try {
+                exoPlayer?.pause()
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun stop(context: Context) {
-        exoPlayer?.stop()
-        exoPlayer?.clearMediaItems()
-        _playbackState.value = PlayerPlaybackState()
-        runCatching {
-            context.applicationContext.stopService(Intent(context.applicationContext, PlaybackService::class.java))
+        runOnMain {
+            playbackGeneration += 1L
+            cancelWatchdog()
+            activeChannel = null
+            behindLiveRecoveryAttempted = false
+            failoverController.clear()
+            try {
+                exoPlayer?.stop()
+                exoPlayer?.clearMediaItems()
+            } catch (_: Throwable) {
+            }
+            _playbackState.value = PlayerPlaybackState()
+            releasePlaybackServiceController()
         }
     }
 
     fun applyGlobalQuality(pref: VideoQualityPref) {
         currentQualityPref = pref
-        val p = exoPlayer ?: return
-        p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
-            .setMaxVideoSize(Int.MAX_VALUE, pref.maxHeight)
-            .setMaxVideoBitrate(pref.maxBitrate)
-            .build()
-        _playbackState.value = _playbackState.value.copy(selectedQualityLabel = pref.label)
+        runOnMain {
+            val p = exoPlayer ?: return@runOnMain
+            try {
+                p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+                    .setMaxVideoSize(Int.MAX_VALUE, pref.maxHeight)
+                    .setMaxVideoBitrate(pref.maxBitrate)
+                    .build()
+                _playbackState.value = _playbackState.value.copy(selectedQualityLabel = pref.label)
+            } catch (_: Throwable) {
+            }
+        }
     }
 
     fun selectVideoTrack(option: VideoTrackOption) {
-        val p = exoPlayer ?: return
-        if (option.trackGroup == null || option.trackIndex < 0) {
-            applyGlobalQuality(currentQualityPref)
+        runOnMain {
+            val p = exoPlayer ?: return@runOnMain
+            try {
+                if (option.trackGroup == null || option.trackIndex < 0) {
+                    applyGlobalQuality(currentQualityPref)
+                } else {
+                    p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
+                        .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
+                        .setMaxVideoBitrate(Int.MAX_VALUE)
+                        .setOverrideForType(TrackSelectionOverride(option.trackGroup, option.trackIndex))
+                        .build()
+                    _playbackState.value = _playbackState.value.copy(selectedQualityLabel = option.label)
+                }
+            } catch (_: Throwable) {
+            }
+        }
+    }
+
+    private fun handleServerFailure(reason: String, generation: Long) {
+        if (generation != playbackGeneration) return
+        val channel = activeChannel ?: return
+        val appContext = currentAppContext ?: return
+
+        playbackGeneration += 1L
+        val nextGen = playbackGeneration
+        cancelWatchdog()
+        behindLiveRecoveryAttempted = false
+
+        val decision = failoverController.onServerFailed(reason)
+        applyDecision(
+            appContext = appContext,
+            channel = channel,
+            decision = decision,
+            qualityPref = currentQualityPref,
+            enableBackgroundService = currentEnableBackgroundService,
+            generation = nextGen
+        )
+    }
+
+    private fun applyDecision(
+        appContext: Context,
+        channel: Channel,
+        decision: FailoverDecision,
+        qualityPref: VideoQualityPref,
+        enableBackgroundService: Boolean,
+        generation: Long
+    ) {
+        when (decision) {
+            is FailoverDecision.TryServer -> {
+                loadServer(
+                    appContext = appContext,
+                    channel = channel,
+                    server = decision.server,
+                    serverIndex = decision.serverIndex,
+                    totalServers = decision.totalServers,
+                    isFailover = decision.isFailover,
+                    failoverMessage = decision.statusMessage,
+                    qualityPref = qualityPref,
+                    enableBackgroundService = enableBackgroundService,
+                    generation = generation
+                )
+            }
+            is FailoverDecision.AllFailed -> {
+                cancelWatchdog()
+                try {
+                    exoPlayer?.stop()
+                    exoPlayer?.clearMediaItems()
+                } catch (_: Throwable) {
+                }
+                val current = failoverController.currentState()
+                _playbackState.value = _playbackState.value.copy(
+                    isPlaying = false,
+                    isBuffering = false,
+                    errorMessage = decision.message,
+                    activeServerIndex = current?.activeServerIndex ?: 0,
+                    totalServers = decision.totalServers,
+                    activeServerLabel = current?.servers?.getOrNull(current.activeServerIndex)?.label,
+                    isFailingOver = false,
+                    failoverMessage = null
+                )
+            }
+        }
+    }
+
+    private fun loadServer(
+        appContext: Context,
+        channel: Channel,
+        server: StreamServer,
+        serverIndex: Int,
+        totalServers: Int,
+        isFailover: Boolean,
+        failoverMessage: String?,
+        qualityPref: VideoQualityPref,
+        enableBackgroundService: Boolean,
+        generation: Long
+    ) {
+        if (generation != playbackGeneration) return
+
+        val sanitizedUrl = UrlHeaderSanitizer.sanitizeStreamUrl(server.url)
+        if (sanitizedUrl == null) {
+            handleServerFailure("Invalid or unsupported stream address.", generation)
+            return
+        }
+
+        val safeUa = UrlHeaderSanitizer.sanitizeHeaderValue(server.userAgent) ?: DEFAULT_USER_AGENT
+        val safeHeaders = buildMap {
+            UrlHeaderSanitizer.sanitizeHeaderValue(server.referrer)?.let { put("Referer", it) }
+        }
+        activeHttpConfig = HttpHeaderConfig(userAgent = safeUa, headers = safeHeaders)
+
+        val player = runCatching { getOrCreate(appContext) }.getOrElse { err ->
+            cancelWatchdog()
+            _playbackState.value = PlayerPlaybackState(
+                isPlaying = false,
+                isBuffering = false,
+                errorMessage = err.localizedMessage ?: "Unable to initialize video player.",
+                selectedQualityLabel = qualityPref.label,
+                activeServerIndex = serverIndex,
+                totalServers = totalServers,
+                activeServerLabel = server.label
+            )
+            return
+        }
+
+        if (enableBackgroundService) {
+            ensurePlaybackServiceBound(appContext)
         } else {
-            p.trackSelectionParameters = p.trackSelectionParameters.buildUpon()
-                .setMaxVideoSize(Int.MAX_VALUE, Int.MAX_VALUE)
-                .setMaxVideoBitrate(Int.MAX_VALUE)
-                .setOverrideForType(TrackSelectionOverride(option.trackGroup, option.trackIndex))
+            releasePlaybackServiceController()
+        }
+
+        val safeLogo = UrlHeaderSanitizer.sanitizeLogoUrl(channel.logoUrl)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(channel.name)
+            .setArtist(channel.group)
+            .apply {
+                safeLogo?.let {
+                    try {
+                        setArtworkUri(Uri.parse(it))
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+            .build()
+
+        val mediaItem = runCatching {
+            MediaItem.Builder()
+                .setUri(Uri.parse(sanitizedUrl))
+                .setMediaMetadata(metadata)
                 .build()
-            _playbackState.value = _playbackState.value.copy(selectedQualityLabel = option.label)
+        }.getOrElse {
+            handleServerFailure("Invalid stream URL format.", generation)
+            return
+        }
+
+        _playbackState.value = PlayerPlaybackState(
+            isPlaying = false,
+            isBuffering = true,
+            errorMessage = null,
+            selectedQualityLabel = qualityPref.label,
+            activeServerIndex = serverIndex,
+            totalServers = totalServers,
+            activeServerLabel = server.label,
+            isFailingOver = isFailover,
+            failoverMessage = failoverMessage
+        )
+
+        applyGlobalQuality(qualityPref)
+        scheduleWatchdog(generation)
+
+        val started = runCatching {
+            player.setMediaItem(mediaItem)
+            player.prepare()
+            player.playWhenReady = true
+            true
+        }.getOrElse { err ->
+            handleServerFailure(err.localizedMessage ?: "Unable to start this stream.", generation)
+            false
+        }
+        if (!started) {
+            cancelWatchdog()
+        }
+    }
+
+    private fun scheduleWatchdog(generation: Long) {
+        cancelWatchdog()
+        watchdogJob = scope.launch {
+            delay(FailoverController.DEFAULT_UNRESPONSIVE_TIMEOUT_MS)
+            if (generation != playbackGeneration) return@launch
+            val p = exoPlayer
+            if (p != null && p.playbackState == Player.STATE_READY && p.isPlaying) {
+                return@launch
+            }
+            handleServerFailure("Server did not respond in time.", generation)
+        }
+    }
+
+    private fun cancelWatchdog() {
+        watchdogJob?.cancel()
+        watchdogJob = null
+    }
+
+    private fun ensurePlaybackServiceBound(appContext: Context) {
+        if (controllerFuture != null) return
+        try {
+            val token = SessionToken(
+                appContext,
+                ComponentName(appContext, PlaybackService::class.java)
+            )
+            controllerFuture = MediaController.Builder(appContext, token).buildAsync()
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun releasePlaybackServiceController() {
+        val future = controllerFuture ?: return
+        controllerFuture = null
+        try {
+            MediaController.releaseFuture(future)
+        } catch (_: Throwable) {
+        }
+    }
+
+    private fun runOnMain(block: () -> Unit) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            block()
+        } else {
+            mainHandler.post(block)
         }
     }
 
     private fun updateVideoTracks(tracks: Tracks) {
-        val hasExplicitOverride = exoPlayer?.trackSelectionParameters?.overrides?.values?.any {
-            it.type == C.TRACK_TYPE_VIDEO
-        } == true
+        val hasExplicitOverride = runCatching {
+            exoPlayer?.trackSelectionParameters?.overrides?.values?.any {
+                it.type == C.TRACK_TYPE_VIDEO
+            } == true
+        }.getOrDefault(false)
 
         val options = mutableListOf<VideoTrackOption>()
         options.add(
@@ -303,21 +695,18 @@ object PlayerHolder {
         )
     }
 
-    private fun startPlaybackService(context: Context) {
-        val intent = Intent(context.applicationContext, PlaybackService::class.java)
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                context.applicationContext.startForegroundService(intent)
-            } else {
-                context.applicationContext.startService(intent)
-            }
-        }
-    }
-
     @Synchronized
     fun release() {
-        exoPlayer?.removeListener(playerListener)
-        exoPlayer?.release()
+        playbackGeneration += 1L
+        cancelWatchdog()
+        activeChannel = null
+        failoverController.clear()
+        releasePlaybackServiceController()
+        try {
+            exoPlayer?.removeListener(playerListener)
+            exoPlayer?.release()
+        } catch (_: Throwable) {
+        }
         exoPlayer = null
         _playbackState.value = PlayerPlaybackState()
     }

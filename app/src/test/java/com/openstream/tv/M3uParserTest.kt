@@ -56,4 +56,43 @@ class M3uParserTest {
         assertEquals("Channel, One", channels[0].name)
         assertEquals("Movies, Series", channels[0].group)
     }
+
+    @Test
+    fun skipsRtmpAndMalformedUrlsAndSanitizesInvalidHeaders() {
+        val sample = """
+            #EXTM3U
+            #EXTINF:-1 tvg-id="IRIB1.ir@HD" tvg-logo="http://" group-title="General",IRIB 1 (720p)
+            #EXTVLCOPT:http-user-agent=BadAgentشبکه
+            #EXTVLCOPT:http-referrer=https://valid.example.com/
+            https://stream.example.com/irib1.m3u8
+
+            #EXTINF:-1,Legacy RTMP
+            rtmp://legacy.example.com/live/ch1
+
+            #EXTINF:-1,Malformed URL
+            http://bad url.example.com/live.m3u8
+
+            #EXTINF:-1,Empty Host
+            http://
+
+            #EXTINF:-1 tvg-language="Kurdish",Kurdistan 24 شبکه ۲۴
+            https://stream.example.com/k24.m3u8|User-Agent=Evil%0D%0AHeader&Referer=https://k24.net
+        """.trimIndent()
+
+        val channels = M3uParser.parse(sample, "p2", "Test Feed")
+        assertEquals(2, channels.size)
+
+        val first = channels[0]
+        assertEquals("IRIB1.ir@HD", first.tvgId)
+        assertNull(first.logoUrl)
+        assertNull(first.userAgent)
+        assertEquals("https://valid.example.com/", first.referrer)
+        assertEquals(1, first.servers.size)
+        assertEquals("720p", first.servers[0].label)
+
+        val second = channels[1]
+        assertEquals("Kurdistan 24 شبکه ۲۴", second.name)
+        assertEquals("Kurdish", second.language)
+        assertEquals("https://k24.net", second.referrer)
+    }
 }

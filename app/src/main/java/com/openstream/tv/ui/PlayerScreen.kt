@@ -39,6 +39,7 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AspectRatio
 import androidx.compose.material.icons.rounded.Brightness6
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Dns
 import androidx.compose.material.icons.rounded.Favorite
 import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.Headphones
@@ -88,6 +89,7 @@ import androidx.media3.ui.AspectRatioFrameLayout
 import androidx.media3.ui.PlayerView
 import com.openstream.tv.model.AspectRatioMode
 import com.openstream.tv.model.Channel
+import com.openstream.tv.model.StreamServer
 import com.openstream.tv.player.PlayerHolder
 import com.openstream.tv.player.VideoTrackOption
 import com.openstream.tv.ui.theme.AppColors
@@ -102,6 +104,7 @@ fun PlayerScreen(
     backgroundAudioEnabled: Boolean,
     isTv: Boolean,
     onSelectChannel: (Channel) -> Unit,
+    onSelectServer: (Int) -> Unit,
     onNextChannel: () -> Unit,
     onPrevChannel: () -> Unit,
     onToggleFavorite: () -> Unit,
@@ -114,6 +117,7 @@ fun PlayerScreen(
     var showControls by remember { mutableStateOf(true) }
     var showChannelDrawer by remember { mutableStateOf(false) }
     var showQualityDialog by remember { mutableStateOf(false) }
+    var showServerDialog by remember { mutableStateOf(false) }
     var aspectMode by remember { mutableStateOf(AspectRatioMode.FIT) }
     var lastInteractionMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
@@ -125,21 +129,37 @@ fun PlayerScreen(
 
     val rootFocusRequester = remember { FocusRequester() }
     val playPauseFocusRequester = remember { FocusRequester() }
+    val retryFocusRequester = remember { FocusRequester() }
 
     // Request focus when entering player or changing channel so TV remote keys work immediately
-    LaunchedEffect(channel.streamUrl, showControls, showChannelDrawer, showQualityDialog) {
-        if (!showChannelDrawer && !showQualityDialog) {
-            if (showControls && isTv) {
-                runCatching { playPauseFocusRequester.requestFocus() }
-            } else {
-                runCatching { rootFocusRequester.requestFocus() }
+    LaunchedEffect(channel.id, showControls, showChannelDrawer, showQualityDialog, showServerDialog, playbackState.errorMessage) {
+        if (!showChannelDrawer && !showQualityDialog && !showServerDialog) {
+            when {
+                playbackState.errorMessage != null && isTv -> {
+                    try {
+                        retryFocusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                    }
+                }
+                showControls && isTv -> {
+                    try {
+                        playPauseFocusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                    }
+                }
+                else -> {
+                    try {
+                        rootFocusRequester.requestFocus()
+                    } catch (_: Throwable) {
+                    }
+                }
             }
         }
     }
 
     // Auto-hide controls after 4.5s of inactivity while playing
-    LaunchedEffect(showControls, lastInteractionMs, playbackState.errorMessage, showChannelDrawer, showQualityDialog) {
-        if (showControls && playbackState.errorMessage == null && !showChannelDrawer && !showQualityDialog) {
+    LaunchedEffect(showControls, lastInteractionMs, playbackState.errorMessage, showChannelDrawer, showQualityDialog, showServerDialog) {
+        if (showControls && playbackState.errorMessage == null && !showChannelDrawer && !showQualityDialog && !showServerDialog) {
             delay(4500)
             showControls = false
         }
@@ -158,7 +178,7 @@ fun PlayerScreen(
         if (keepOpen) showControls = true
     }
 
-    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
+    val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as? AudioManager }
     val activity = context as? Activity
 
     Box(
@@ -172,6 +192,10 @@ fun PlayerScreen(
                 when (event.key) {
                     Key.Back, Key.Escape -> {
                         when {
+                            showServerDialog -> {
+                                showServerDialog = false
+                                true
+                            }
                             showQualityDialog -> {
                                 showQualityDialog = false
                                 true
@@ -221,7 +245,7 @@ fun PlayerScreen(
                         true
                     }
                     Key.DirectionUp -> {
-                        if (!showControls && !showChannelDrawer && !showQualityDialog) {
+                        if (!showControls && !showChannelDrawer && !showQualityDialog && !showServerDialog) {
                             onNextChannel()
                             bumpControls(true)
                             true
@@ -231,7 +255,7 @@ fun PlayerScreen(
                         }
                     }
                     Key.DirectionDown -> {
-                        if (!showControls && !showChannelDrawer && !showQualityDialog) {
+                        if (!showControls && !showChannelDrawer && !showQualityDialog && !showServerDialog) {
                             onPrevChannel()
                             bumpControls(true)
                             true
@@ -241,7 +265,7 @@ fun PlayerScreen(
                         }
                     }
                     Key.DirectionLeft -> {
-                        if (!showControls && !showChannelDrawer && !showQualityDialog) {
+                        if (!showControls && !showChannelDrawer && !showQualityDialog && !showServerDialog) {
                             showChannelDrawer = true
                             true
                         } else {
@@ -250,7 +274,7 @@ fun PlayerScreen(
                         }
                     }
                     Key.DirectionCenter, Key.Enter, Key.NumPadEnter, Key.DirectionRight -> {
-                        if (!showControls && !showChannelDrawer && !showQualityDialog) {
+                        if (!showControls && !showChannelDrawer && !showQualityDialog && !showServerDialog) {
                             bumpControls(true)
                             true
                         } else {
@@ -279,18 +303,24 @@ fun PlayerScreen(
                 }
             },
             update = { view ->
-                view.player = PlayerHolder.getOrCreate(context)
+                val currentPlayer = PlayerHolder.getOrCreate(context)
+                if (view.player !== currentPlayer) {
+                    view.player = currentPlayer
+                }
                 view.resizeMode = when (aspectMode) {
                     AspectRatioMode.FIT -> AspectRatioFrameLayout.RESIZE_MODE_FIT
                     AspectRatioMode.FILL -> AspectRatioFrameLayout.RESIZE_MODE_FILL
                     AspectRatioMode.ZOOM -> AspectRatioFrameLayout.RESIZE_MODE_ZOOM
                 }
             },
+            onRelease = { view ->
+                view.player = null
+            },
             modifier = Modifier.fillMaxSize()
         )
 
         // Touch Gesture Layer (Phone / Tablet: Tap for overlay, Double-tap play/pause, Vertical swipe for brightness/volume)
-        if (!isTv && !showChannelDrawer && !showQualityDialog) {
+        if (!isTv && !showChannelDrawer && !showQualityDialog && !showServerDialog) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -326,30 +356,37 @@ fun PlayerScreen(
                                 if (isLeftSide) {
                                     // Brightness control
                                     val win = activity?.window ?: return@detectVerticalDragGestures
-                                    val lp = win.attributes
-                                    val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
-                                    val next = (current - dragAmount / sensitivity).coerceIn(0.05f, 1.0f)
-                                    lp.screenBrightness = next
-                                    win.attributes = lp
-                                    gestureHudIsBrightness = true
-                                    gestureHudProgress = next
-                                    gestureHudLabel = "Brightness ${(next * 100).toInt()}%"
-                                    lastGestureMs = System.currentTimeMillis()
+                                    try {
+                                        val lp = win.attributes
+                                        val current = if (lp.screenBrightness < 0f) 0.5f else lp.screenBrightness
+                                        val next = (current - dragAmount / sensitivity).coerceIn(0.05f, 1.0f)
+                                        lp.screenBrightness = next
+                                        win.attributes = lp
+                                        gestureHudIsBrightness = true
+                                        gestureHudProgress = next
+                                        gestureHudLabel = "Brightness ${(next * 100).toInt()}%"
+                                        lastGestureMs = System.currentTimeMillis()
+                                    } catch (_: Throwable) {
+                                    }
                                 } else {
                                     // Volume control
-                                    val maxVol = audioManager.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
-                                    val stepPx = sensitivity / maxVol
-                                    if (kotlin.math.abs(accumulated) >= stepPx) {
-                                        val delta = (accumulated / stepPx).toInt()
-                                        accumulated -= delta * stepPx
-                                        val curVol = audioManager.getStreamVolume(AudioManager.STREAM_MUSIC)
-                                        val target = (curVol + delta).coerceIn(0, maxVol)
-                                        audioManager.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
-                                        val pct = target.toFloat() / maxVol.toFloat()
-                                        gestureHudIsBrightness = false
-                                        gestureHudProgress = pct
-                                        gestureHudLabel = "Volume ${(pct * 100).toInt()}%"
-                                        lastGestureMs = System.currentTimeMillis()
+                                    val am = audioManager ?: return@detectVerticalDragGestures
+                                    try {
+                                        val maxVol = am.getStreamMaxVolume(AudioManager.STREAM_MUSIC).coerceAtLeast(1)
+                                        val stepPx = sensitivity / maxVol
+                                        if (kotlin.math.abs(accumulated) >= stepPx) {
+                                            val delta = (accumulated / stepPx).toInt()
+                                            accumulated -= delta * stepPx
+                                            val curVol = am.getStreamVolume(AudioManager.STREAM_MUSIC)
+                                            val target = (curVol + delta).coerceIn(0, maxVol)
+                                            am.setStreamVolume(AudioManager.STREAM_MUSIC, target, 0)
+                                            val pct = target.toFloat() / maxVol.toFloat()
+                                            gestureHudIsBrightness = false
+                                            gestureHudProgress = pct
+                                            gestureHudLabel = "Volume ${(pct * 100).toInt()}%"
+                                            lastGestureMs = System.currentTimeMillis()
+                                        }
+                                    } catch (_: Throwable) {
                                     }
                                 }
                             }
@@ -372,12 +409,20 @@ fun PlayerScreen(
                     CircularProgressIndicator(color = AppColors.Accent)
                     Spacer(Modifier.height(10.dp))
                     Text(
-                        text = "Connecting to ${channel.name}...",
-                        color = AppColors.TextPrimary,
+                        text = playbackState.failoverMessage ?: "Connecting to ${channel.name}...",
+                        color = if (playbackState.isFailingOver) AppColors.Accent else AppColors.TextPrimary,
                         fontSize = 13.sp,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                    if (playbackState.totalServers > 1 && !playbackState.isFailingOver) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            text = "Server ${playbackState.activeServerIndex + 1} of ${playbackState.totalServers}",
+                            color = AppColors.TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
         }
@@ -411,6 +456,7 @@ fun PlayerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                         TvFocusableSurface(
                             onClick = onRetry,
+                            modifier = Modifier.focusRequester(retryFocusRequester),
                             shape = RoundedCornerShape(10.dp),
                             containerColor = AppColors.Accent,
                             focusedContainerColor = Color(0xFF67E8F9)
@@ -422,6 +468,23 @@ fun PlayerScreen(
                                 Icon(Icons.Rounded.Refresh, null, tint = Color(0xFF042F38), modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(6.dp))
                                 Text("Retry", color = Color(0xFF042F38), fontWeight = FontWeight.Bold)
+                            }
+                        }
+                        if (playbackState.totalServers > 1 || channel.hasBackupServers) {
+                            TvFocusableSurface(
+                                onClick = { showServerDialog = true },
+                                shape = RoundedCornerShape(10.dp),
+                                containerColor = AppColors.Card,
+                                borderColor = AppColors.Accent.copy(alpha = 0.6f)
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 18.dp, vertical = 10.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(Icons.Rounded.Dns, null, tint = AppColors.Accent, modifier = Modifier.size(18.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Switch Server", color = AppColors.TextPrimary, fontWeight = FontWeight.Medium)
+                                }
                             }
                         }
                         TvFocusableSurface(
@@ -530,8 +593,13 @@ fun PlayerScreen(
                             )
                         }
                         Spacer(Modifier.height(2.dp))
+                        val subtitle = if (playbackState.totalServers > 1) {
+                            "${channel.group} • Server ${playbackState.activeServerIndex + 1}/${playbackState.totalServers} • ${playbackState.selectedQualityLabel}"
+                        } else {
+                            "${channel.group} • ${playbackState.selectedQualityLabel}"
+                        }
                         Text(
-                            text = "${channel.group} • ${playbackState.selectedQualityLabel}",
+                            text = subtitle,
                             color = AppColors.TextSecondary,
                             fontSize = 12.sp
                         )
@@ -617,6 +685,15 @@ fun PlayerScreen(
 
                         Spacer(Modifier.weight(1f))
 
+                        if (playbackState.totalServers > 1) {
+                            PlayerPillButton(
+                                icon = Icons.Rounded.Dns,
+                                text = "Server ${playbackState.activeServerIndex + 1}/${playbackState.totalServers}",
+                                onClick = {
+                                    showServerDialog = true
+                                }
+                            )
+                        }
                         PlayerPillButton(
                             icon = Icons.AutoMirrored.Rounded.List,
                             text = "Channels",
@@ -663,7 +740,7 @@ fun PlayerScreen(
         ) {
             QuickChannelDrawer(
                 channels = channels,
-                activeChannelUrl = channel.streamUrl,
+                activeChannelId = channel.id,
                 onSelect = { ch ->
                     onSelectChannel(ch)
                     showChannelDrawer = false
@@ -671,6 +748,20 @@ fun PlayerScreen(
                 onDismiss = { showChannelDrawer = false }
             )
         }
+    }
+
+    if (showServerDialog && channel.hasBackupServers) {
+        ServerSelectionDialog(
+            channelName = channel.name,
+            servers = channel.servers,
+            activeServerIndex = playbackState.activeServerIndex,
+            onSelect = { idx ->
+                onSelectServer(idx)
+                showServerDialog = false
+                bumpControls(true)
+            },
+            onDismiss = { showServerDialog = false }
+        )
     }
 
     if (showQualityDialog) {
@@ -748,7 +839,7 @@ private fun PlayerPillButton(
 @Composable
 private fun QuickChannelDrawer(
     channels: List<Channel>,
-    activeChannelUrl: String,
+    activeChannelId: String,
     onSelect: (Channel) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -792,8 +883,8 @@ private fun QuickChannelDrawer(
             contentPadding = PaddingValues(bottom = 16.dp),
             modifier = Modifier.weight(1f)
         ) {
-            items(channels, key = { "${it.playlistId}_${it.streamUrl}" }) { ch ->
-                val isActive = ch.streamUrl == activeChannelUrl
+            items(channels, key = { it.id }) { ch ->
+                val isActive = ch.id == activeChannelId
                 TvFocusableSurface(
                     onClick = { onSelect(ch) },
                     modifier = Modifier.fillMaxWidth(),
@@ -895,6 +986,103 @@ private fun VideoQualityDialog(
                                         fontWeight = FontWeight.Bold
                                     )
                                 }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close", color = AppColors.Accent)
+            }
+        }
+    )
+}
+
+@Composable
+private fun ServerSelectionDialog(
+    channelName: String,
+    servers: List<StreamServer>,
+    activeServerIndex: Int,
+    onSelect: (Int) -> Unit,
+    onDismiss: () -> Unit
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = AppColors.Surface,
+        title = {
+            Column {
+                Text(
+                    text = "Select Server",
+                    color = AppColors.TextPrimary,
+                    fontWeight = FontWeight.Bold
+                )
+                Text(
+                    text = channelName,
+                    color = AppColors.TextSecondary,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+        },
+        text = {
+            LazyColumn(
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                items(servers.size, key = { it }) { idx ->
+                    val server = servers[idx]
+                    val isActive = idx == activeServerIndex
+                    TvFocusableSurface(
+                        onClick = { onSelect(idx) },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        containerColor = if (isActive) AppColors.Accent.copy(alpha = 0.18f) else AppColors.Card,
+                        borderColor = if (isActive) AppColors.Accent else AppColors.Divider,
+                        focusedScale = 1.02f
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 14.dp, vertical = 12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                val title = buildString {
+                                    append("Server ${idx + 1}")
+                                    if (!server.label.isNullOrBlank()) {
+                                        append(" • ${server.label}")
+                                    }
+                                }
+                                Text(
+                                    text = title,
+                                    color = if (isActive) AppColors.Accent else AppColors.TextPrimary,
+                                    fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                    fontSize = 14.sp,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                                if (server.playlistName.isNotBlank()) {
+                                    Text(
+                                        text = server.playlistName,
+                                        color = AppColors.TextSecondary,
+                                        fontSize = 11.sp,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                            if (isActive) {
+                                Spacer(Modifier.width(8.dp))
+                                Text(
+                                    text = "ACTIVE",
+                                    color = AppColors.Accent,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }

@@ -76,7 +76,6 @@ import com.openstream.tv.model.PlaylistSource
 import com.openstream.tv.model.VideoQualityPref
 import com.openstream.tv.ui.theme.AppColors
 import kotlinx.coroutines.delay
-import kotlin.math.abs
 
 @Composable
 fun BrowseScreen(
@@ -770,11 +769,11 @@ private fun ChannelGridSection(
             ) {
                 items(
                     items = channels,
-                    key = { "${it.playlistId}_${it.streamUrl}" }
+                    key = { it.id }
                 ) { channel ->
                     ChannelCard(
                         channel = channel,
-                        isFavorite = favoriteUrls.contains(channel.streamUrl),
+                        isFavorite = favoriteUrls.any { channel.containsStreamUrl(it) },
                         isTv = isTv,
                         onPlay = { onPlayChannel(channel) },
                         onToggleFavorite = { onToggleFavorite(channel) }
@@ -861,6 +860,26 @@ private fun ChannelCard(
                         fontSize = 9.sp,
                         fontWeight = FontWeight.Bold
                     )
+                }
+
+                // Multi-server backup badge bottom-left
+                if (channel.hasBackupServers) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.BottomStart)
+                            .padding(8.dp)
+                            .clip(RoundedCornerShape(6.dp))
+                            .background(Color.Black.copy(alpha = 0.65f))
+                            .border(0.5.dp, AppColors.Accent.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                    ) {
+                        Text(
+                            text = "${channel.serverCount} servers",
+                            color = AppColors.Accent,
+                            fontSize = 9.sp,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    }
                 }
 
                 // Favorite button top-right (tappable on touch devices; status indicator on TV)
@@ -1448,6 +1467,6 @@ private val monogramPalette = listOf(
 )
 
 private fun channelMonogramColor(name: String): Color {
-    val idx = abs(name.hashCode()) % monogramPalette.size
+    val idx = (name.hashCode() and Int.MAX_VALUE) % monogramPalette.size
     return monogramPalette[idx]
 }

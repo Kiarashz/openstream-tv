@@ -138,12 +138,18 @@ class PreferencesStore(private val context: Context) {
 
     fun writeCachedPlaylist(playlistId: String, content: String) {
         val file = File(cacheDir, sanitizeFileName(playlistId) + ".m3u")
-        runCatching { file.writeText(content) }
+        try {
+            file.writeText(content)
+        } catch (_: Exception) {
+        }
     }
 
     fun deleteCachedPlaylist(playlistId: String) {
         val file = File(cacheDir, sanitizeFileName(playlistId) + ".m3u")
-        runCatching { file.delete() }
+        try {
+            file.delete()
+        } catch (_: Exception) {
+        }
     }
 
     fun clearAllCache() {

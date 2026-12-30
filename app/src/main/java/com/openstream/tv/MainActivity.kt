@@ -50,10 +50,11 @@ class MainActivity : ComponentActivity() {
                     PlayerScreen(
                         channel = activeChannel,
                         channels = uiState.displayedChannels.ifEmpty { uiState.allChannels },
-                        isFavorite = uiState.favoriteUrls.contains(activeChannel.streamUrl),
+                        isFavorite = uiState.isFavorite(activeChannel),
                         backgroundAudioEnabled = uiState.settings.backgroundAudioEnabled,
                         isTv = isTv,
                         onSelectChannel = viewModel::playChannel,
+                        onSelectServer = viewModel::selectServer,
                         onNextChannel = { viewModel.switchChannel(+1) },
                         onPrevChannel = { viewModel.switchChannel(-1) },
                         onToggleFavorite = { viewModel.toggleFavorite(activeChannel) },

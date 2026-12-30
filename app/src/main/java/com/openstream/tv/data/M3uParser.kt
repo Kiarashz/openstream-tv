@@ -1,6 +1,7 @@
 package com.openstream.tv.data
 
 import com.openstream.tv.model.Channel
+import com.openstream.tv.model.StreamServer
 
 /**
  * Robust M3U / M3U8 playlist parser supporting:
@@ -79,7 +80,8 @@ object M3uParser {
                 else -> {
                     // Stream URL line
                     val (cleanUrl, pipeUa, pipeRef) = parsePipeOptions(line)
-                    if (isValidStreamUrl(cleanUrl)) {
+                    val sanitizedUrl = UrlHeaderSanitizer.sanitizeStreamUrl(cleanUrl)
+                    if (sanitizedUrl != null) {
                         val groupRaw = pendingAttrs["group-title"]
                             ?.split(';')
                             ?.firstOrNull { it.isNotBlank() }
@@ -89,27 +91,41 @@ object M3uParser {
                         val group = groupRaw.ifBlank { defaultGroup }
                         val displayName = pendingName
                             ?.takeIf { it.isNotBlank() }
-                            ?: cleanUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Live Channel" }
-                        val logo = pendingAttrs["tvg-logo"]?.takeIf {
-                            it.startsWith("http://", ignoreCase = true) ||
-                                it.startsWith("https://", ignoreCase = true)
-                        }
-                        val lang = pendingAttrs["tvg-language"]?.takeIf { it.isNotBlank() }
-                        val id = pendingAttrs["tvg-id"]?.takeIf { it.isNotBlank() }
-                            ?: "${playlistId}_${channels.size}_${cleanUrl.hashCode()}"
+                            ?: sanitizedUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Live Channel" }
+                        val logo = UrlHeaderSanitizer.sanitizeLogoUrl(pendingAttrs["tvg-logo"])
+                        val lang = pendingAttrs["tvg-language"]?.trim()?.takeIf { it.isNotBlank() }
+                        val rawTvgId = pendingAttrs["tvg-id"]?.trim()?.takeIf { it.isNotBlank() }
+                        val finalUa = UrlHeaderSanitizer.sanitizeHeaderValue(pipeUa)
+                            ?: UrlHeaderSanitizer.sanitizeHeaderValue(pendingUserAgent)
+                        val finalRef = UrlHeaderSanitizer.sanitizeHeaderValue(pipeRef)
+                            ?: UrlHeaderSanitizer.sanitizeHeaderValue(pendingReferrer)
+                        val serverLabel = UrlHeaderSanitizer.extractServerLabel(displayName, group)
+                        val id = rawTvgId
+                            ?: "${playlistId}_${channels.size}_${sanitizedUrl.hashCode()}"
 
                         channels.add(
                             Channel(
                                 id = id,
                                 name = displayName,
-                                streamUrl = cleanUrl,
+                                streamUrl = sanitizedUrl,
                                 logoUrl = logo,
                                 group = group,
                                 language = lang,
                                 playlistId = playlistId,
                                 playlistName = playlistName,
-                                userAgent = pipeUa ?: pendingUserAgent,
-                                referrer = pipeRef ?: pendingReferrer
+                                userAgent = finalUa,
+                                referrer = finalRef,
+                                tvgId = rawTvgId,
+                                servers = listOf(
+                                    StreamServer(
+                                        url = sanitizedUrl,
+                                        userAgent = finalUa,
+                                        referrer = finalRef,
+                                        playlistId = playlistId,
+                                        playlistName = playlistName,
+                                        label = serverLabel
+                                    )
+                                )
                             )
                         )
                     }
@@ -161,13 +177,5 @@ object M3uParser {
             }
         }
         return Triple(url, userAgent, referrer)
-    }
-
-    private fun isValidStreamUrl(url: String): Boolean {
-        val lower = url.lowercase()
-        return lower.startsWith("http://") ||
-            lower.startsWith("https://") ||
-            lower.startsWith("rtsp://") ||
-            lower.startsWith("rtmp://")
     }
 }

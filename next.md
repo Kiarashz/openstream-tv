@@ -1,0 +1,15 @@
+Yes, you can publish a standard Android app on the Amazon Appstore specifically for the Fire TV Stick 4K Plus. [1] (https://developer.amazon.com/docs/app-submission/submitting-apps-to-amazon-appstore), [2] (https://fullpublish.com/blog/how-to-publish-fire-tv-app)
+Because this device runs Fire OS 8 (Android 11), you can build your app in Android Studio using Kotlin or Java and submit it through the Amazon Developer Console. [1] (https://developer.amazon.com/apps-and-games/fire-tv), [2] (https://developer.amazon.com/docs/app-submission/submitting-apps-to-amazon-appstore), [3] (https://www.youtube.com/watch?v=cGDGG5lq1Dk&t=231)
+
+Key Requirements & Setup
+
+• Developer Account: Creating an Amazon Developer account and submitting apps is completely free, with no registration or annual fees. [1] (https://community.amazondeveloper.com/t/amazon-developer-console-account-and-publishing-requirements/11698), [2] (https://community.amazondeveloper.com/t/how-much-does-it-cost-to-publish-apps-on-the-amazon-appstore/2187)
+• App Format & SDK: You can upload a standard Android App Bundle (.aab) or .apk. Because the Fire TV Stick 4K Plus runs Fire OS 8 (API Level 30), make sure your minSdkVersion is 30 or lower. [1] (https://developer.amazon.com/docs/app-submission/submitting-apps-to-amazon-appstore), [2] (https://www.getfeedbackkit.com/blog/amazon-appstore-fire-devices)
+• TV Navigation: Your app must support D-pad (remote control) navigation and a 1080p/4K landscape layout, as there is no touchscreen. Including the LEANBACK_LAUNCHER category in your AndroidManifest.xml ensures it appears properly on the Fire TV home screen. [1] (https://saastostore.com/publish-to-amazon-appstore)
+• No Google Play Services: Fire OS does not include Google Play Services. If your app uses Google Sign-In, Firebase Cloud Messaging, or Google Play Billing, you will need to remove those dependencies or swap them for Amazon's equivalents (such as Amazon Device Messaging or the Amazon In-App Purchasing API). [1] (https://saastostore.com/publish-to-amazon-appstore), [2] (https://www.getfeedbackkit.com/blog/amazon-appstore-fire-devices)
+• Store Assets: You will need TV-formatted promotional images—specifically a 1280 × 720 px app icon, a 1920 × 1080 px background image, and at least three 1920 × 1080 px landscape screenshots. [1] (https://www.ottengine.com/blog/how-to-publish-fire-tv-app-amazon-appstore)
+
+Testing Before Publishing
+
+If you only want to run the app for personal use or test it before going public, you do not have to publish it to the store right away. You can connect directly from Android Studio over Wi-Fi using ADB (adb connect <fire-tv-ip>:5555) or use Amazon's Live App Testing tool to distribute test builds privately. [1] (https://www.getfeedbackkit.com/blog/amazon-appstore-fire-devices)
+If you let me know what kind of app you're building or whether it relies on external libraries or hardware features (like Bluetooth or networking), I can flag any Fire OS compatibility quirks ahead of time.

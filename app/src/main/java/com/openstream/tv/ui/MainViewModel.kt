@@ -50,6 +50,9 @@ data class MainUiState(
             return listOf("All") + sorted
         }
 
+    fun isFavorite(channel: Channel): Boolean =
+        favoriteUrls.any { channel.containsStreamUrl(it) }
+
     val displayedChannels: List<Channel>
         get() = when (activeTab) {
             NavTab.CHANNELS -> {
@@ -57,12 +60,14 @@ data class MainUiState(
                 else allChannels.filter { it.group == selectedCategory }
             }
             NavTab.FAVORITES -> {
-                val byUrl = allChannels.associateBy { it.streamUrl }
-                favoriteUrls.mapNotNull { byUrl[it] }
+                favoriteUrls.mapNotNull { url ->
+                    allChannels.firstOrNull { it.containsStreamUrl(url) }
+                }.distinctBy { it.id }
             }
             NavTab.RECENT -> {
-                val byUrl = allChannels.associateBy { it.streamUrl }
-                recentUrls.mapNotNull { byUrl[it] }
+                recentUrls.mapNotNull { url ->
+                    allChannels.firstOrNull { it.containsStreamUrl(url) }
+                }.distinctBy { it.id }
             }
             NavTab.SEARCH -> {
                 val q = searchQuery.trim()
@@ -122,7 +127,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private fun maybeAutoPlayLastChannel(channels: List<Channel>, settings: AppSettings) {
         if (!settings.autoPlayLastChannel || _uiState.value.isPlayerOpen) return
         val lastUrl = settings.lastChannelUrl ?: return
-        val match = channels.firstOrNull { it.streamUrl == lastUrl } ?: return
+        val match = channels.firstOrNull { it.containsStreamUrl(lastUrl) } ?: return
         playChannel(match)
     }
 
@@ -160,10 +165,16 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             } else {
                 "All"
             }
+            val refreshedActive = _uiState.value.activeChannel?.let { current ->
+                result.channels.firstOrNull {
+                    it.id == current.id || it.containsStreamUrl(current.streamUrl)
+                } ?: current
+            }
             _uiState.update {
                 it.copy(
                     playlists = result.updatedPlaylists,
                     allChannels = result.channels,
+                    activeChannel = refreshedActive,
                     selectedCategory = validCategory,
                     isLoading = false,
                     isRefreshing = false,
@@ -219,8 +230,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun toggleFavorite(channel: Channel) {
         val current = _uiState.value.favoriteUrls.toMutableSet()
-        if (!current.add(channel.streamUrl)) {
-            current.remove(channel.streamUrl)
+        val matching = current.filter { channel.containsStreamUrl(it) }
+        if (matching.isNotEmpty()) {
+            current.removeAll(matching.toSet())
+        } else {
+            current.add(channel.streamUrl)
         }
         store.saveFavorites(current)
         _uiState.update { it.copy(favoriteUrls = current) }
@@ -257,11 +271,19 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         PlayerHolder.retry(getApplication(), ch, s.videoQuality, s.backgroundAudioEnabled)
     }
 
+    fun selectServer(serverIndex: Int) {
+        if (_uiState.value.activeChannel == null) return
+        val s = _uiState.value.settings
+        PlayerHolder.selectServer(getApplication(), serverIndex, s.videoQuality, s.backgroundAudioEnabled)
+    }
+
     fun switchChannel(delta: Int) {
         val list = _uiState.value.displayedChannels.ifEmpty { _uiState.value.allChannels }
         if (list.isEmpty()) return
         val current = _uiState.value.activeChannel
-        val idx = if (current == null) -1 else list.indexOfFirst { it.streamUrl == current.streamUrl }
+        val idx = if (current == null) -1 else list.indexOfFirst {
+            it.id == current.id || it.containsStreamUrl(current.streamUrl)
+        }
         val nextIdx = if (idx < 0) 0 else (idx + delta + list.size) % list.size
         playChannel(list[nextIdx])
     }

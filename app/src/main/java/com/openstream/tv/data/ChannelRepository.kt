@@ -43,7 +43,7 @@ class ChannelRepository(
                     )
                 )
             }
-            deduplicateChannels(all)
+            ChannelGrouper.groupChannels(all)
         }
 
     /**
@@ -69,7 +69,7 @@ class ChannelRepository(
 
             PlaylistLoadResult(
                 updatedPlaylists = updatedPlaylists,
-                channels = deduplicateChannels(combinedChannels)
+                channels = ChannelGrouper.groupChannels(combinedChannels)
             )
         }
 
@@ -121,20 +121,5 @@ class ChannelRepository(
             )
             updated to fallbackChannels
         }
-    }
-
-    private fun deduplicateChannels(channels: List<Channel>): List<Channel> {
-        val byUrl = LinkedHashMap<String, Channel>(channels.size)
-        for (ch in channels) {
-            val key = ch.streamUrl.trim()
-            val existing = byUrl[key]
-            if (existing == null) {
-                byUrl[key] = ch
-            } else if (existing.logoUrl == null && ch.logoUrl != null) {
-                // Keep richer entry with logo
-                byUrl[key] = ch
-            }
-        }
-        return byUrl.values.toList()
     }
 }
