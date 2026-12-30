@@ -1,5 +1,6 @@
 package com.openstream.tv.data
 
+import com.openstream.tv.model.BuiltInChannels
 import com.openstream.tv.model.Channel
 import com.openstream.tv.model.PlaylistSource
 import kotlinx.coroutines.Dispatchers
@@ -43,6 +44,7 @@ class ChannelRepository(
                     )
                 )
             }
+            all.addAll(BuiltInChannels.featuredNews)
             ChannelGrouper.groupChannels(all)
         }
 
@@ -69,7 +71,7 @@ class ChannelRepository(
 
             PlaylistLoadResult(
                 updatedPlaylists = updatedPlaylists,
-                channels = ChannelGrouper.groupChannels(combinedChannels)
+                channels = ChannelGrouper.groupChannels(combinedChannels + BuiltInChannels.featuredNews)
             )
         }
 

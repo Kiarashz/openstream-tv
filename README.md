@@ -50,7 +50,7 @@ A fast, standalone Live TV & M3U IPTV streaming app built for **Amazon Fire TV S
 ## Building from Source
 
 ### Prerequisites
-- **JDK 17–25** with `JAVA_HOME` configured (Gradle 9.9.4 + AGP 9.5.3 natively support Java 17 through Java 25, including Android Studio's bundled JBR 25).
+- **JDK 17–25** with `JAVA_HOME` configured (Gradle 9.9.4 + AGP 9.5.2 natively support Java 17 through Java 25, including Android Studio's bundled JBR 25).
 - **Android SDK** configured via `ANDROID_HOME` or an auto-generated `local.properties` file created by Android Studio.
 
 ### Build & Test Commands

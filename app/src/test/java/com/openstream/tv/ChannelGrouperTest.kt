@@ -1,10 +1,13 @@
 package com.openstream.tv
 
 import com.openstream.tv.data.ChannelGrouper
+import com.openstream.tv.data.UrlHeaderSanitizer
+import com.openstream.tv.model.BuiltInChannels
 import com.openstream.tv.model.Channel
 import com.openstream.tv.model.StreamServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -182,5 +185,67 @@ class ChannelGrouperTest {
         assertEquals(2, grouped[0].servers.size)
         assertNotEquals(grouped[0].id, grouped[1].id)
         assertTrue(grouped[0].name.contains("شبکه یک"))
+    }
+
+    @Test
+    fun builtInFeaturedNewsAreValidAndDeduplicateAgainstIptvOrgEntries() {
+        val featured = BuiltInChannels.featuredNews
+        assertEquals(5, featured.size)
+        assertEquals(
+            setOf("Al Jazeera English", "CBS News 24/7", "Euronews English", "ABC News Australia", "TRT World"),
+            featured.map { it.name }.toSet()
+        )
+        assertTrue(featured.all { it.group == "News" })
+
+        for (ch in featured) {
+            assertNotNull("Invalid logo for ${ch.name}", UrlHeaderSanitizer.sanitizeLogoUrl(ch.logoUrl))
+            for (srv in ch.servers) {
+                assertNotNull("Invalid URL for ${ch.name}: ${srv.url}", UrlHeaderSanitizer.sanitizeStreamUrl(srv.url))
+            }
+        }
+
+        val duplicateRemoteEntries = listOf(
+            makeChannel(
+                name = "Al Jazeera English (1080p)",
+                url = "https://live-hls-apps-aje-fa.getaj.net/AJE/index.m3u8",
+                tvgId = "AlJazeera.qa@English",
+                group = "News",
+                playlistId = "builtin_news"
+            ),
+            makeChannel(
+                name = "CBS News 24/7 (720p)",
+                url = "https://jmp2.uk/plu-6350fdd266e9ea0007bedec5.m3u8",
+                tvgId = "CBSNews247.us@SD",
+                group = "News",
+                playlistId = "builtin_news"
+            ),
+            makeChannel(
+                name = "Euronews English (720p)",
+                url = "https://jmp2.uk/plu-61de96114757070008d33cae.m3u8",
+                tvgId = "EuronewsEnglish.fr@SD",
+                group = "News",
+                playlistId = "builtin_news"
+            ),
+            makeChannel(
+                name = "ABC News (Australia) (720p)",
+                url = "https://abc-news-dmd-streams-1.akamaized.net/out/v1/701126012d044971b3fa89406a440133/index.m3u8",
+                tvgId = "ABCNews.au@Sydney",
+                group = "News",
+                playlistId = "builtin_news"
+            ),
+            makeChannel(
+                name = "TRT World (720p)",
+                url = "https://mumbai-edge.smartplaytv.in/TRTWorld/index.m3u8",
+                tvgId = "TRTWorld.tr@SD",
+                group = "News",
+                playlistId = "builtin_news"
+            )
+        )
+
+        val grouped = ChannelGrouper.groupChannels(featured + duplicateRemoteEntries)
+        assertEquals(5, grouped.size)
+        assertEquals(2, grouped.first { it.name == "CBS News 24/7" }.serverCount)
+        assertEquals(2, grouped.first { it.name == "Euronews English" }.serverCount)
+        assertEquals(3, grouped.first { it.name == "TRT World" }.serverCount)
     }
 }

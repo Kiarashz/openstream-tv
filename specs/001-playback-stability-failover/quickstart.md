@@ -6,7 +6,7 @@ Use this guide after implementation to validate crash prevention, multi-server g
 
 ## Prerequisites
 
-- **JDK 17–25** with `JAVA_HOME` configured (Gradle 9.9.4 + AGP 9.5.3 natively support Java 17 through Java 25, including Android Studio's bundled JBR 25).
+- **JDK 17–25** with `JAVA_HOME` configured (Gradle 9.9.4 + AGP 9.5.2 natively support Java 17 through Java 25, including Android Studio's bundled JBR 25).
 - **Android SDK** configured via `local.properties` or `ANDROID_HOME`.
 - **Devices / Emulators** (for manual smoke tests):
   - TV target: Amazon Fire TV Stick or Android TV emulator (API 21–34).

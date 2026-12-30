@@ -135,3 +135,130 @@ object BuiltInPlaylists {
         )
     )
 }
+
+object BuiltInChannels {
+    private const val PLAYLIST_ID = "builtin_featured_news"
+    private const val PLAYLIST_NAME = "Featured News"
+
+    val featuredNews: List<Channel> = listOf(
+        Channel(
+            id = "builtin_aje",
+            name = "Al Jazeera English",
+            streamUrl = "https://live-hls-apps-aje-fa.getaj.net/AJE/index.m3u8",
+            logoUrl = "https://i.imgur.com/7bRVpnu.png",
+            group = "News",
+            language = "English",
+            playlistId = PLAYLIST_ID,
+            playlistName = PLAYLIST_NAME,
+            tvgId = "AlJazeera.qa@English",
+            servers = listOf(
+                StreamServer(
+                    url = "https://live-hls-apps-aje-fa.getaj.net/AJE/index.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "1080p"
+                )
+            )
+        ),
+        Channel(
+            id = "builtin_cbs_news_247",
+            name = "CBS News 24/7",
+            streamUrl = "https://cbsn-us.cbsnstream.cbsnews.com/out/v1/55a8648e8f134e82a470f83d562deeca/master.m3u8",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/b/b0/CBS_News_247_logo.svg/960px-CBS_News_247_logo.svg.png",
+            group = "News",
+            language = "English",
+            playlistId = PLAYLIST_ID,
+            playlistName = PLAYLIST_NAME,
+            tvgId = "CBSNews247.us@SD",
+            servers = listOf(
+                StreamServer(
+                    url = "https://cbsn-us.cbsnstream.cbsnews.com/out/v1/55a8648e8f134e82a470f83d562deeca/master.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "HD"
+                ),
+                StreamServer(
+                    url = "https://jmp2.uk/plu-6350fdd266e9ea0007bedec5.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "720p Backup"
+                )
+            )
+        ),
+        Channel(
+            id = "builtin_euronews_en",
+            name = "Euronews English",
+            streamUrl = "https://dash4.antik.sk/live/test_euronews/playlist.m3u8",
+            logoUrl = "https://jiotvimages.cdn.jio.com/dare_images/images/Euro_News.png",
+            group = "News",
+            language = "English",
+            playlistId = PLAYLIST_ID,
+            playlistName = PLAYLIST_NAME,
+            tvgId = "EuronewsEnglish.fr@HD",
+            servers = listOf(
+                StreamServer(
+                    url = "https://dash4.antik.sk/live/test_euronews/playlist.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "HD"
+                ),
+                StreamServer(
+                    url = "https://jmp2.uk/plu-61de96114757070008d33cae.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "720p Backup"
+                )
+            )
+        ),
+        Channel(
+            id = "builtin_abc_news_au",
+            name = "ABC News Australia",
+            streamUrl = "https://abc-news-dmd-streams-1.akamaized.net/out/v1/701126012d044971b3fa89406a440133/index.m3u8",
+            logoUrl = "https://i.imgur.com/BrW7gk8.png",
+            group = "News",
+            language = "English",
+            playlistId = PLAYLIST_ID,
+            playlistName = PLAYLIST_NAME,
+            tvgId = "ABCNews.au@Sydney",
+            servers = listOf(
+                StreamServer(
+                    url = "https://abc-news-dmd-streams-1.akamaized.net/out/v1/701126012d044971b3fa89406a440133/index.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "720p"
+                )
+            )
+        ),
+        Channel(
+            id = "builtin_trt_world",
+            name = "TRT World",
+            streamUrl = "https://tv-trtworld.medya.trt.com.tr/master.m3u8",
+            logoUrl = "https://upload.wikimedia.org/wikipedia/commons/thumb/2/27/TRT_World.svg/960px-TRT_World.svg.png",
+            group = "News",
+            language = "English",
+            playlistId = PLAYLIST_ID,
+            playlistName = PLAYLIST_NAME,
+            tvgId = "TRTWorld.tr@HD",
+            servers = listOf(
+                StreamServer(
+                    url = "https://tv-trtworld.medya.trt.com.tr/master.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "Official HD"
+                ),
+                StreamServer(
+                    url = "https://dash2.antik.sk/live/test_trt_world_atktv/playlist.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "HD Backup"
+                ),
+                StreamServer(
+                    url = "https://mumbai-edge.smartplaytv.in/TRTWorld/index.m3u8",
+                    playlistId = PLAYLIST_ID,
+                    playlistName = PLAYLIST_NAME,
+                    label = "Mirror"
+                )
+            )
+        )
+    )
+}
