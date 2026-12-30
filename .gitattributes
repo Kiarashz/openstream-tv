@@ -1,0 +1,25 @@
+# Auto-detect text files and normalize line endings to LF in the repository
+* text=auto
+
+# POSIX shell scripts and Gradle wrapper must always keep LF (works in Git Bash, WSL, Linux, macOS)
+*.sh text eol=lf
+gradlew text eol=lf
+
+# Windows batch scripts must always keep CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.apk binary
+*.aab binary
+*.jar binary
+*.jks binary
+*.keystore binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.gif binary
+*.ico binary
+*.so binary
+*.zip binary

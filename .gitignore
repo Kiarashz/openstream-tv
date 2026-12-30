@@ -1,0 +1,53 @@
+# Gradle & Kotlin caches and build outputs
+.gradle/
+.kotlin/
+build/
+
+# Compiled Android & JVM artifacts
+*.apk
+*.ap_
+*.aab
+*.dex
+*.class
+*.jar
+!gradle/wrapper/gradle-wrapper.jar
+
+# Local & signing configuration
+local.properties
+keystore.properties
+*.jks
+*.keystore
+google-services.json
+
+# Android Studio / IntelliJ / VS Code
+.idea/
+*.iml
+*.ipr
+*.iws
+out/
+.navigation/
+captures/
+.externalNativeBuild/
+.cxx/
+.vscode/
+
+# Logs, crash dumps, memory profiles, ProGuard & lint reports
+*.hprof
+*.log
+hs_err_pid*
+replay_pid*
+proguard/
+lint-results*.html
+lint-results*.xml
+
+# OS metadata files (Windows, macOS, Linux)
+Thumbs.db
+Thumbs.db:encryptable
+ehthumbs.db
+ehthumbs_vista.db
+Desktop.ini
+$RECYCLE.BIN/
+*.lnk
+.DS_Store
+._*
+*~
