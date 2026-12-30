@@ -31,6 +31,22 @@ object UrlHeaderSanitizer {
     }
 
     /**
+     * Derives an HTTP Origin header (scheme://host[:non-default-port]) from a sanitized
+     * Referer URL so strict CDNs that validate Origin alongside Referer accept playback.
+     */
+    fun deriveOriginFromReferrer(referrer: String?): String? {
+        val safeRef = sanitizeLogoUrl(referrer) ?: return null
+        val uri = runCatching { URI(safeRef) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.ROOT) ?: return null
+        val host = uri.host?.takeIf { it.isNotBlank() } ?: return null
+        val port = uri.port
+        val includePort = port != -1 &&
+            !((scheme == "http" && port == 80) || (scheme == "https" && port == 443))
+        val origin = if (includePort) "$scheme://$host:$port" else "$scheme://$host"
+        return sanitizeHeaderValue(origin)
+    }
+
+    /**
      * Validates an HTTP header value strictly to printable ASCII (0x20..0x7E)
      * so OkHttp never throws IllegalArgumentException on CR/LF, NUL, or non-ASCII text.
      */

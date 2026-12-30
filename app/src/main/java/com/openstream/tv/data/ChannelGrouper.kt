@@ -158,7 +158,7 @@ object ChannelGrouper {
         }
 
         fun toChannel(id: String): Channel {
-            val orderedServers = serversByUrl.values.toList()
+            val orderedServers = StreamFallbackExpander.expandServers(serversByUrl.values.toList())
             val primaryServer = orderedServers.first()
             return Channel(
                 id = id,

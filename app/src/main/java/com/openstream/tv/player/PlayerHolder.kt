@@ -5,6 +5,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.annotation.OptIn
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -16,6 +17,7 @@ import androidx.media3.common.TrackGroup
 import androidx.media3.common.TrackSelectionOverride
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
@@ -94,6 +96,8 @@ object PlayerHolder {
     @Volatile
     private var playbackGeneration: Long = 0L
     private var behindLiveRecoveryAttempted: Boolean = false
+    private var uaFallbackAttemptedForCurrentServer: Boolean = false
+    private var activeServerRef: StreamServer? = null
     private var activeChannel: Channel? = null
 
     private val _playbackState = MutableStateFlow(PlayerPlaybackState())
@@ -134,6 +138,8 @@ object PlayerHolder {
                     cancelWatchdog()
                     behindLiveRecoveryAttempted = false
                     failoverController.onPlaybackSucceeded()
+                    val serverIdx = (failoverController.currentState()?.activeServerIndex ?: 0) + 1
+                    Log.i(TAG, "Playing [${activeChannel?.name}] server $serverIdx (${activeServerRef?.label ?: "primary"})")
                     _playbackState.value = _playbackState.value.copy(
                         isPlaying = p.isPlaying,
                         isBuffering = false,
@@ -189,6 +195,32 @@ object PlayerHolder {
 
         override fun onPlayerError(error: PlaybackException) {
             cancelWatchdog()
+            val httpCode = extractHttpStatusCode(error)
+            Log.w(
+                TAG,
+                "Playback error on [${activeChannel?.name}] server=${activeServerRef?.url} code=${error.errorCodeName} http=$httpCode msg=${error.message}",
+                error
+            )
+
+            if ((httpCode == 403 || httpCode == 401) &&
+                !uaFallbackAttemptedForCurrentServer &&
+                activeServerRef?.userAgent == null
+            ) {
+                uaFallbackAttemptedForCurrentServer = true
+                Log.i(TAG, "Retrying [${activeChannel?.name}] with fallback User-Agent after HTTP $httpCode")
+                activeHttpConfig = activeHttpConfig.copy(userAgent = FALLBACK_USER_AGENT)
+                val retried = runCatching {
+                    val p = exoPlayer ?: return@runCatching false
+                    p.prepare()
+                    p.playWhenReady = true
+                    true
+                }.getOrDefault(false)
+                if (retried) {
+                    scheduleWatchdog(playbackGeneration)
+                    return
+                }
+            }
+
             if (error.errorCode == PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW &&
                 !behindLiveRecoveryAttempted
             ) {
@@ -206,14 +238,24 @@ object PlayerHolder {
                 }
             }
 
-            val friendly = when (error.errorCode) {
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
-                PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
+            val friendly = when {
+                httpCode == 403 || httpCode == 451 ->
+                    "Access denied (HTTP $httpCode) — stream may be geo-blocked or restricted."
+                httpCode == 404 || httpCode == 410 ->
+                    "Stream unavailable (HTTP $httpCode) — broadcast may be offline."
+                httpCode == 401 ->
+                    "Stream requires authentication (HTTP 401)."
+                httpCode != null && httpCode in 500..599 ->
+                    "Stream server error (HTTP $httpCode). Please try again."
+                httpCode != null ->
+                    "Stream server rejected request (HTTP $httpCode)."
+                error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT ->
                     "Connection timed out. Stream may be offline."
-                PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
+                error.errorCode == PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS ->
                     "Stream server rejected request (may be geo-blocked or offline)."
-                PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED,
-                PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
+                error.errorCode == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED ||
+                    error.errorCode == PlaybackException.ERROR_CODE_PARSING_MANIFEST_MALFORMED ->
                     "Unsupported or malformed stream format."
                 else -> error.localizedMessage ?: "Unable to play this stream."
             }
@@ -513,9 +555,16 @@ object PlayerHolder {
 
         val safeUa = UrlHeaderSanitizer.sanitizeHeaderValue(server.userAgent) ?: DEFAULT_USER_AGENT
         val safeHeaders = buildMap {
-            UrlHeaderSanitizer.sanitizeHeaderValue(server.referrer)?.let { put("Referer", it) }
+            val safeRef = UrlHeaderSanitizer.sanitizeHeaderValue(server.referrer)
+            if (safeRef != null) {
+                put("Referer", safeRef)
+                UrlHeaderSanitizer.deriveOriginFromReferrer(safeRef)?.let { put("Origin", it) }
+            }
         }
         activeHttpConfig = HttpHeaderConfig(userAgent = safeUa, headers = safeHeaders)
+        activeServerRef = server
+        uaFallbackAttemptedForCurrentServer = false
+        Log.i(TAG, "Loading [${channel.name}] server ${serverIndex + 1}/$totalServers (${server.label ?: "primary"}): $sanitizedUrl")
 
         val player = runCatching { getOrCreate(appContext) }.getOrElse { err ->
             cancelWatchdog()
@@ -711,6 +760,19 @@ object PlayerHolder {
         _playbackState.value = PlayerPlaybackState()
     }
 
+    private fun extractHttpStatusCode(error: PlaybackException): Int? {
+        var cause: Throwable? = error.cause
+        while (cause != null) {
+            if (cause is HttpDataSource.InvalidResponseCodeException) {
+                return cause.responseCode
+            }
+            cause = cause.cause
+        }
+        return null
+    }
+
+    private const val TAG = "OpenStreamPlayer"
     private const val DEFAULT_USER_AGENT =
         "Mozilla/5.0 (Linux; Android 12; AFTMM) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36"
+    private const val FALLBACK_USER_AGENT = "VLC/3.0.20 LibVLC/3.0.20"
 }

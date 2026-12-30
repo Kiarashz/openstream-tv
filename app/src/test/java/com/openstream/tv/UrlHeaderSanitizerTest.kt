@@ -77,4 +77,22 @@ class UrlHeaderSanitizerTest {
         assertEquals("Backup", UrlHeaderSanitizer.extractServerLabel("News Channel (Backup)"))
         assertNull(UrlHeaderSanitizer.extractServerLabel("IRIB 1"))
     }
+
+    @Test
+    fun deriveOriginFromReferrerReturnsSchemeHostAndNonDefaultPort() {
+        assertEquals(
+            "https://zoomnews.info",
+            UrlHeaderSanitizer.deriveOriginFromReferrer("https://zoomnews.info/live/page")
+        )
+        assertEquals(
+            "http://example.com:8080",
+            UrlHeaderSanitizer.deriveOriginFromReferrer("http://example.com:8080/a/b")
+        )
+        assertEquals(
+            "https://example.com",
+            UrlHeaderSanitizer.deriveOriginFromReferrer("https://example.com:443/a")
+        )
+        assertNull(UrlHeaderSanitizer.deriveOriginFromReferrer("rtsp://example.com/a"))
+        assertNull(UrlHeaderSanitizer.deriveOriginFromReferrer(null))
+    }
 }
